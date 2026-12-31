@@ -43,7 +43,7 @@ jobs:
         run: uv run isort --check-only .
         
       - name: Type Check (mypy)
-        run: uv run mypy core/
+        run: uv run mypy --check-untyped-defs core/ apps/
 
   tests:
     name: Tests & Migrations

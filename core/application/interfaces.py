@@ -271,6 +271,21 @@ class PullRequestRepository(ABC):
         pass
 
     @abstractmethod
+    async def list_by_repo(
+        self,
+        pr_number: Optional[int],
+        repo_owner: Optional[str],
+        repo_name: Optional[str],
+    ) -> List[PullRequest]:
+        pass
+
+    @abstractmethod
+    async def list_open_by_branch(
+        self, branch: str, repo_owner: Optional[str], repo_name: Optional[str]
+    ) -> List[PullRequest]:
+        pass
+
+    @abstractmethod
     async def update(self, pr: PullRequest) -> None:
         pass
 

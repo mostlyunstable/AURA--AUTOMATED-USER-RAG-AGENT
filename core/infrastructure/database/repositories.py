@@ -675,6 +675,47 @@ class SQLAlchemyPullRequestRepository(PullRequestRepository):
         models = result.scalars().all()
         return [self._to_domain(m) for m in models]
 
+    async def list_by_repo(
+        self,
+        pr_number: Optional[int],
+        repo_owner: Optional[str],
+        repo_name: Optional[str],
+    ) -> List[PullRequest]:
+        stmt = select(PullRequestModel)
+        if repo_owner and repo_name:
+            repo_id = f"{repo_owner}/{repo_name}"
+            stmt = stmt.join(
+                MissionModel, MissionModel.id == PullRequestModel.mission_id
+            ).where(MissionModel.repository_id == repo_id)
+        if pr_number is not None:
+            stmt = stmt.where(PullRequestModel.provider_pr_id == pr_number)
+        result = await self.session.execute(stmt)
+        models = result.scalars().all()
+        return [self._to_domain(m) for m in models]
+
+    async def list_open_by_branch(
+        self,
+        branch: str,
+        repo_owner: Optional[str],
+        repo_name: Optional[str],
+    ) -> List[PullRequest]:
+        from core.domain.pull_requests.enums import PullRequestStatus
+
+        stmt = select(PullRequestModel).where(
+            PullRequestModel.source_branch == branch,
+            PullRequestModel.status.in_(
+                [PullRequestStatus.OPEN.value, PullRequestStatus.DRAFT.value]
+            ),
+        )
+        if repo_owner and repo_name:
+            repo_id = f"{repo_owner}/{repo_name}"
+            stmt = stmt.join(
+                MissionModel, MissionModel.id == PullRequestModel.mission_id
+            ).where(MissionModel.repository_id == repo_id)
+        result = await self.session.execute(stmt)
+        models = result.scalars().all()
+        return [self._to_domain(m) for m in models]
+
     async def update(self, pr: PullRequest) -> None:
         model = await self.session.get(PullRequestModel, pr.id)
         if model:

@@ -3,6 +3,7 @@ import hmac
 import json
 import os
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import List, Optional
 from uuid import UUID
 
@@ -40,6 +41,10 @@ from core.infrastructure.database.connection import get_engine, get_session_make
 from core.infrastructure.database.repositories import SQLAlchemyUnitOfWork
 from core.infrastructure.execution.git_worktree import LocalGitWorktreeManager
 from core.infrastructure.execution.local_sandbox import LocalSandboxManager
+from core.infrastructure.github.client import (
+    parse_github_webhook_event,
+    verify_github_webhook_signature,
+)
 from core.infrastructure.github.provider import GitHubProviderImpl
 from core.infrastructure.llm.fake_provider import FakeLLMProvider
 from core.infrastructure.llm.nvidia_provider import NvidiaLLMProvider
@@ -68,12 +73,8 @@ session_factory = get_session_maker(engine)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    if False:
-        from core.infrastructure.database.models import Base
-
-        async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
     yield
+    await engine.dispose()
 
 
 app = FastAPI(title="AURA - Autonomous Engineering Runtime", lifespan=lifespan)
@@ -435,7 +436,8 @@ async def approve_merge(
         merge_approvals = [
             a
             for a in approvals
-            if a.approval_type == ApprovalType.MERGE and a.status == "PENDING"
+            if a.approval_type == ApprovalType.MERGE
+            and a.status == ApprovalStatus.PENDING
         ]
         if not merge_approvals:
             raise HTTPException(
@@ -470,7 +472,8 @@ async def reject_merge(
         merge_approvals = [
             a
             for a in approvals
-            if a.approval_type == ApprovalType.MERGE and a.status == "PENDING"
+            if a.approval_type == ApprovalType.MERGE
+            and a.status == ApprovalStatus.PENDING
         ]
         if not merge_approvals:
             raise HTTPException(
@@ -517,7 +520,13 @@ async def generate_plan(
         forge_provider=StubForgeContextProvider(),
     )
 
-    plan = await planner.generate_plan(mission_id)
+    try:
+        plan = await planner.generate_plan(mission_id)
+    except ValueError as e:
+        msg = str(e)
+        if "not found" in msg.lower():
+            raise HTTPException(status_code=404, detail=msg)
+        raise HTTPException(status_code=409, detail=msg)
 
     # Transition mission to PLANNED if generation successful
     # update_mission_status handles its own uow context
@@ -691,28 +700,20 @@ async def github_webhook(
     service: MissionService = Depends(get_mission_service),
 ):
     """Handle GitHub webhook events."""
-    # Get headers
     signature = request.headers.get("X-Hub-Signature-256", "")
     event_type = request.headers.get("X-GitHub-Event", "")
     delivery_id = request.headers.get("X-GitHub-Delivery", "")
 
-    # Read raw body for signature verification
     body = await request.body()
 
-    # Initialize GitHub provider
-    provider = GitHubProviderImpl()
     try:
-        # Verify signature
-        valid = await provider.verify_webhook_signature(body, signature)
-        if not valid:
+        if not verify_github_webhook_signature(body, signature):
             raise HTTPException(status_code=401, detail="Invalid webhook signature")
 
-        # Parse event
-        event = await provider.parse_webhook_event(body, signature, event_type)
+        event = parse_github_webhook_event(body, signature, event_type, delivery_id)
         if not event:
             raise HTTPException(status_code=400, detail="Invalid webhook event")
 
-        # Process event based on type
         if event_type == "pull_request":
             await _handle_pull_request_event(event, service)
         elif event_type == "pull_request_review":
@@ -722,16 +723,16 @@ async def github_webhook(
         elif event_type == "push":
             await _handle_push_event(event, service)
         else:
-            # Log unhandled event type
-            print(f"Unhandled GitHub event type: {event_type}")
+            logger.info("github_webhook_unhandled", event_type=event_type)
 
         return {"status": "ok"}
 
     except HTTPException:
         raise
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
     except Exception as e:
-        # Log error but don't expose details
-        print(f"Webhook error: {e}")
+        logger.error("github_webhook_error", event_type=event_type, error=str(e))
         raise HTTPException(status_code=500, detail="Webhook processing failed")
 
 
@@ -754,54 +755,83 @@ async def _handle_pull_request_event(event, service: MissionService):
     repo = payload.get("repository", {})
     repo_owner = repo.get("owner", {}).get("login")
     repo_name = repo.get("name")
+    now = datetime.now(timezone.utc)
 
-    uow = SQLAlchemyUnitOfWork(session_factory)
+    uow = service.uow
     async with uow:
-        # Find PR by provider PR number
         prs = await uow.pull_requests.list_by_repo(pr_number, repo_owner, repo_name)
-        # Or query by provider_pr_id
-        # This would need a repository method
-        pass
-        # Update PR status based on action
-        # if action == "closed" and pr_data.get("merged"):
-        #     pr.status = PullRequestStatus.MERGED
-        # elif action == "closed":
-        #     pr.status = PullRequestStatus.CLOSED
-        # elif action == "opened":
-        #     pr.status = PullRequestStatus.OPEN
+        for pr in prs:
+            if action == "closed" and pr_data.get("merged"):
+                pr.status = PullRequestStatus.MERGED
+                pr.merge_commit_sha = pr_data.get("merge_commit_sha")
+                if pr_data.get("merged_at"):
+                    pr.merged_at = datetime.fromisoformat(
+                        pr_data["merged_at"].replace("Z", "+00:00")
+                    )
+                merged_by = pr_data.get("merged_by") or {}
+                pr.merged_by = merged_by.get("login")
+            elif action == "closed":
+                pr.status = PullRequestStatus.CLOSED
+            elif action in ("opened", "reopened", "ready_for_review"):
+                pr.status = (
+                    PullRequestStatus.DRAFT
+                    if pr_data.get("draft")
+                    else PullRequestStatus.OPEN
+                )
+            head = pr_data.get("head") or {}
+            if head.get("sha"):
+                pr.source_commit_sha = head["sha"]
+            if pr_data.get("html_url"):
+                pr.provider_url = pr_data["html_url"]
+            pr.updated_at = now
+            await uow.pull_requests.update(pr)
+            await uow.events.append(
+                Event(
+                    event_type=f"pull_request.{action}",
+                    mission_id=pr.mission_id,
+                    metadata={
+                        "pull_request_id": str(pr.id),
+                        "provider_pr_id": pr_number,
+                    },
+                )
+            )
+        if prs:
+            await uow.commit()
 
 
 async def _handle_pull_request_review_event(event, service: MissionService):
     """Handle pull request review events."""
     payload = event.payload
     action = payload.get("action")
-    review = payload.get("review", {})
-    pr_data = payload.get("pull_request", {})
-
     if action not in ("submitted", "dismissed"):
         return
 
-    # Handle review state changes
-    # Could trigger re-verification if code changed
-    pass
+    review = payload.get("review", {})
+    pr_data = payload.get("pull_request", {})
+    repo = payload.get("repository", {})
+    logger.info(
+        "github_pr_review_event",
+        action=action,
+        pr_number=pr_data.get("number"),
+        repo=f"{repo.get('owner', {}).get('login')}/{repo.get('name')}",
+        state=review.get("state"),
+    )
 
 
 async def _handle_check_run_event(event, service: MissionService):
     """Handle check run events (CI results)."""
     payload = event.payload
     action = payload.get("action")
-    check_run = payload.get("check_run", {})
-
     if action not in ("completed", "rerequested"):
         return
 
-    conclusion = check_run.get("conclusion")
-    check_name = check_run.get("name", "")
-
-    # If this is a verification check run, update our records
-    if check_name.startswith("verification/"):
-        # Update verification status based on conclusion
-        pass
+    check_run = payload.get("check_run", {})
+    logger.info(
+        "github_check_run_event",
+        action=action,
+        name=check_run.get("name", ""),
+        conclusion=check_run.get("conclusion"),
+    )
 
 
 async def _handle_push_event(event, service: MissionService):
@@ -809,20 +839,23 @@ async def _handle_push_event(event, service: MissionService):
     payload = event.payload
     ref = payload.get("ref", "")
 
-    # Only care about pushes to branches that have open PRs
     if not ref.startswith("refs/heads/"):
         return
 
-    branch = ref.replace("refs/heads/", "")
+    branch = ref.replace("refs/heads/", "", 1)
     repo = payload.get("repository", {})
     repo_owner = repo.get("owner", {}).get("login")
     repo_name = repo.get("name")
+    after_sha = payload.get("after")
+    now = datetime.now(timezone.utc)
 
-    # Find open PRs for this branch and sync
-    uow = SQLAlchemyUnitOfWork(session_factory)
+    uow = service.uow
     async with uow:
         prs = await uow.pull_requests.list_open_by_branch(branch, repo_owner, repo_name)
         for pr in prs:
-            # Sync PR with latest commits
-            # Update provider_url, source_commit_sha, etc.
-            pass
+            if after_sha:
+                pr.source_commit_sha = after_sha
+                pr.updated_at = now
+                await uow.pull_requests.update(pr)
+        if prs and after_sha:
+            await uow.commit()

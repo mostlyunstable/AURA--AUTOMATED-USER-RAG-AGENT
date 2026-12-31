@@ -517,7 +517,7 @@ class WorkerCoordinator:
 
             fresh_exec = await uow.task_executions.get(execution.id)
             if fresh_exec is not None:
-                fresh_exec.status = TaskStatus.SUCCEEDED
+                fresh_exec.status = TaskExecutionStatus.SUCCEEDED
                 fresh_exec.completed_at = utc_now()
                 fresh_exec.result_metadata = {
                     **fresh_exec.result_metadata,
@@ -565,7 +565,7 @@ class WorkerCoordinator:
                 fresh_task.updated_at = utc_now()
                 await uow.tasks.update(fresh_task)
             if fresh_exec is not None:
-                fresh_exec.status = TaskStatus.FAILED
+                fresh_exec.status = TaskExecutionStatus.FAILED
                 fresh_exec.completed_at = utc_now()
                 fresh_exec.error = reason
                 await uow.task_executions.update(fresh_exec)

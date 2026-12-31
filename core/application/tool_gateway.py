@@ -77,8 +77,9 @@ class ToolGatewayImpl(ToolGateway):
                 else ToolCallStatus.REJECTED
             ),
         )
-        await self.uow.tool_calls.create(tool_call)
-        await self.uow.commit()
+        async with self.uow:
+            await self.uow.tool_calls.create(tool_call)
+            await self.uow.commit()
         return tool_call
 
     async def execute_tool(
@@ -119,8 +120,9 @@ class ToolGatewayImpl(ToolGateway):
         # Execute the tool
         tool_call.status = ToolCallStatus.RUNNING
         tool_call.started_at = self._utc_now()
-        await self.uow.tool_calls.update(tool_call)
-        await self.uow.commit()
+        async with self.uow:
+            await self.uow.tool_calls.update(tool_call)
+            await self.uow.commit()
 
         try:
             result = await self._execute_tool_impl(
@@ -134,15 +136,17 @@ class ToolGatewayImpl(ToolGateway):
                 str(result.output)[:500] if result.output else None
             )
             tool_call.failure_reason = result.error
-            await self.uow.tool_calls.update(tool_call)
-            await self.uow.commit()
+            async with self.uow:
+                await self.uow.tool_calls.update(tool_call)
+                await self.uow.commit()
             return result
         except Exception as e:
             tool_call.status = ToolCallStatus.FAILED
             tool_call.completed_at = self._utc_now()
             tool_call.failure_reason = str(e)
-            await self.uow.tool_calls.update(tool_call)
-            await self.uow.commit()
+            async with self.uow:
+                await self.uow.tool_calls.update(tool_call)
+                await self.uow.commit()
             return ToolResult(success=False, error=str(e))
 
     async def _execute_tool_impl(

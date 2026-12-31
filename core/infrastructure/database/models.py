@@ -185,22 +185,24 @@ class AgentRunModel(Base):
     mission_id = Column(UUID(as_uuid=True), ForeignKey("missions.id"), nullable=False)
     task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
     task_execution_id = Column(
-        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False, index=True
     )
     agent_id = Column(UUID(as_uuid=True), ForeignKey("agents.id"), nullable=False)
     status = Column(String(50), nullable=False)
-    iteration_count = Column(sa.Integer, default=0)
-    tool_call_count = Column(sa.Integer, default=0)
-    max_iterations = Column(sa.Integer, default=50)
-    max_tool_calls = Column(sa.Integer, default=100)
-    max_runtime_seconds = Column(sa.Integer, default=1800)
-    max_failed_actions = Column(sa.Integer, default=5)
+    iteration_count = Column(sa.Integer, nullable=False, default=0)
+    tool_call_count = Column(sa.Integer, nullable=False, default=0)
+    max_iterations = Column(sa.Integer, nullable=False, default=50)
+    max_tool_calls = Column(sa.Integer, nullable=False, default=100)
+    max_runtime_seconds = Column(sa.Integer, nullable=False, default=1800)
+    max_failed_actions = Column(sa.Integer, nullable=False, default=5)
     started_at = Column(DateTime(timezone=True), nullable=True)
     completed_at = Column(DateTime(timezone=True), nullable=True)
     failure_reason = Column(Text, nullable=True)
     final_result = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
-    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class ToolCallModel(Base):
@@ -208,7 +210,7 @@ class ToolCallModel(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_run_id = Column(
-        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=False, index=True
     )
     tool_name = Column(String(255), nullable=False)
     arguments = Column(JSON, nullable=False)
@@ -219,7 +221,7 @@ class ToolCallModel(Base):
     completed_at = Column(DateTime(timezone=True), nullable=True)
     result_summary = Column(Text, nullable=True)
     failure_reason = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class VerificationResultModel(Base):
@@ -227,10 +229,10 @@ class VerificationResultModel(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     agent_run_id = Column(
-        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=False, index=True
     )
     task_execution_id = Column(
-        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False, index=True
     )
     status = Column(String(50), nullable=False)
     success = Column(sa.Boolean, nullable=False)
@@ -243,7 +245,7 @@ class VerificationResultModel(Base):
     failure_reason = Column(Text, nullable=True)
     started_at = Column(DateTime(timezone=True), nullable=False)
     completed_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class WorkerModel(Base):
@@ -251,54 +253,66 @@ class WorkerModel(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(255), nullable=False)
-    status = Column(String(50), nullable=False)
+    status = Column(String(50), nullable=False, index=True)
     capabilities = Column(JSON, nullable=False)
     last_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
     metadata_ = Column("metadata", JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
-    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class WorkerHeartbeatModel(Base):
     __tablename__ = "worker_heartbeats"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    worker_id = Column(UUID(as_uuid=True), ForeignKey("workers.id"), nullable=False)
-    task_execution_id = Column(UUID(as_uuid=True), nullable=True)
+    worker_id = Column(
+        UUID(as_uuid=True), ForeignKey("workers.id"), nullable=False, index=True
+    )
+    task_execution_id = Column(UUID(as_uuid=True), nullable=True, index=True)
     task_id = Column(UUID(as_uuid=True), nullable=True)
     lease_expires_at = Column(DateTime(timezone=True), nullable=True)
     metadata_ = Column("metadata", JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
 
 
 class TaskLeaseModel(Base):
     __tablename__ = "task_leases"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    worker_id = Column(UUID(as_uuid=True), ForeignKey("workers.id"), nullable=False)
-    task_id = Column(UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False)
+    worker_id = Column(
+        UUID(as_uuid=True), ForeignKey("workers.id"), nullable=False, index=True
+    )
+    task_id = Column(
+        UUID(as_uuid=True), ForeignKey("tasks.id"), nullable=False, index=True
+    )
     task_execution_id = Column(
-        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False, index=True
     )
     claimed_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
-    lease_expires_at = Column(DateTime(timezone=True), nullable=False)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=False, index=True)
     last_heartbeat_at = Column(DateTime(timezone=True), nullable=True)
-    renewed_count = Column(sa.Integer, default=0)
+    renewed_count = Column(sa.Integer, nullable=False, default=0)
     metadata_ = Column("metadata", JSON, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
-    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
 
 
 class PullRequestModel(Base):
     __tablename__ = "pull_requests"
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    mission_id = Column(UUID(as_uuid=True), ForeignKey("missions.id"), nullable=False)
+    mission_id = Column(
+        UUID(as_uuid=True), ForeignKey("missions.id"), nullable=False, index=True
+    )
     task_execution_id = Column(
-        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False
+        UUID(as_uuid=True), ForeignKey("task_executions.id"), nullable=False, index=True
     )
     agent_run_id = Column(
-        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=True
+        UUID(as_uuid=True), ForeignKey("agent_runs.id"), nullable=True, index=True
     )
     provider = Column(String(50), nullable=False)
     provider_pr_id = Column(sa.Integer, nullable=True)
@@ -313,6 +327,8 @@ class PullRequestModel(Base):
     merged_at = Column(DateTime(timezone=True), nullable=True)
     merged_by = Column(String(255), nullable=True)
     approval_ids = Column(JSON, nullable=False)
-    created_at = Column(DateTime(timezone=True), default=utc_now)
-    updated_at = Column(DateTime(timezone=True), default=utc_now, onupdate=utc_now)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utc_now)
+    updated_at = Column(
+        DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now
+    )
     metadata_ = Column("metadata", JSON, nullable=True)

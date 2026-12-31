@@ -44,7 +44,7 @@ class GitHubReview:
     user_login: str
     state: str
     body: Optional[str]
-    submitted_at: datetime
+    submitted_at: Optional[datetime]
     commit_sha: str
 
 
@@ -58,7 +58,7 @@ class GitHubCheckRun:
     output_text: Optional[str]
     details_url: Optional[str]
     external_id: Optional[str]
-    started_at: datetime
+    started_at: Optional[datetime]
     completed_at: Optional[datetime]
 
 
@@ -185,7 +185,7 @@ class GitHubProvider(ABC):
 
     @abstractmethod
     async def parse_webhook_event(
-        self, payload: bytes, signature: str, event_type: str
+        self, payload: bytes, signature: str, event_type: str, delivery_id: str = ""
     ) -> Optional[GitHubWebhookEvent]:
         """Parse and verify webhook event."""
         pass

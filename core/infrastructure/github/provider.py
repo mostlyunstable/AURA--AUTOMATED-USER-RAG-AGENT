@@ -147,9 +147,11 @@ class GitHubProviderImpl(GitHubProvider):
         return await self.client.verify_webhook_signature(payload, signature)
 
     async def parse_webhook_event(
-        self, payload: bytes, signature: str, event_type: str
+        self, payload: bytes, signature: str, event_type: str, delivery_id: str = ""
     ) -> Optional[GitHubWebhookEvent]:
-        return await self.client.parse_webhook_event(payload, signature, event_type)
+        return await self.client.parse_webhook_event(
+            payload, signature, event_type, delivery_id
+        )
 
     # Convenience methods for AURA domain entities
 
@@ -205,7 +207,12 @@ class GitHubProviderImpl(GitHubProvider):
             "draft": PullRequestStatus.DRAFT,
         }
 
-        pr.status = status_map.get(gh_pr.state, pr.status)
+        if gh_pr.merged_at is not None:
+            pr.status = PullRequestStatus.MERGED
+        elif gh_pr.draft and gh_pr.state == "open":
+            pr.status = PullRequestStatus.DRAFT
+        else:
+            pr.status = status_map.get(gh_pr.state, pr.status)
         pr.provider_url = gh_pr.url
         pr.source_commit_sha = gh_pr.source_commit_sha
         pr.merge_commit_sha = gh_pr.merge_commit_sha
@@ -254,8 +261,8 @@ class GitHubProviderImpl(GitHubProvider):
             conclusion = "success" if success else "failure"
 
         return await self.update_check_run(
-            owner="",  # Will be filled from context
-            repo="",
+            owner=owner,
+            repo=repo,
             check_run_id=check_run_id,
             status=status,
             conclusion=conclusion,

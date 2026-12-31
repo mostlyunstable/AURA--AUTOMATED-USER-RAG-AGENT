@@ -1,8 +1,9 @@
 import base64
 import hashlib
 import hmac
+import json
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from uuid import UUID
 
@@ -16,6 +17,31 @@ from core.infrastructure.github.interfaces import (
     GitHubReview,
     GitHubWebhookEvent,
 )
+
+
+def verify_github_webhook_signature(payload: bytes, signature: str) -> bool:
+    """Verify a GitHub HMAC-SHA256 webhook signature without requiring an API token."""
+    secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").encode()
+    if not secret or not signature:
+        return False
+    expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()
+    expected_signature = f"sha256={expected}"
+    return hmac.compare_digest(expected_signature, signature)
+
+
+def parse_github_webhook_event(
+    payload: bytes, signature: str, event_type: str, delivery_id: str = ""
+) -> Optional[GitHubWebhookEvent]:
+    """Verify signature and parse a GitHub webhook payload."""
+    if not verify_github_webhook_signature(payload, signature):
+        return None
+    return GitHubWebhookEvent(
+        event_type=event_type,
+        delivery_id=delivery_id,
+        payload=json.loads(payload),
+        signature=signature,
+        timestamp=datetime.now(timezone.utc),
+    )
 
 
 class GitHubHttpClient(GitHubClient):
@@ -164,15 +190,16 @@ class GitHubHttpClient(GitHubClient):
         commit_message: Optional[str] = None,
         merge_method: str = "merge",
     ) -> bool:
+        payload: dict = {"merge_method": merge_method}
+        if commit_title is not None:
+            payload["commit_title"] = commit_title
+        if commit_message is not None:
+            payload["commit_message"] = commit_message
         try:
             await self.request(
                 "PUT",
                 f"/repos/{owner}/{repo}/pulls/{pr_number}/merge",
-                json={
-                    "commit_title": commit_title,
-                    "commit_message": commit_message,
-                    "merge_method": merge_method,
-                },
+                json=payload,
             )
             return True
         except httpx.HTTPStatusError:
@@ -190,8 +217,10 @@ class GitHubHttpClient(GitHubClient):
                 user_login=r["user"]["login"],
                 state=r["state"],
                 body=r.get("body"),
-                submitted_at=datetime.fromisoformat(
-                    r["submitted_at"].replace("Z", "+00:00")
+                submitted_at=(
+                    datetime.fromisoformat(r["submitted_at"].replace("Z", "+00:00"))
+                    if r.get("submitted_at")
+                    else None
                 ),
                 commit_sha=r.get("commit_id", ""),
             )
@@ -268,28 +297,12 @@ class GitHubHttpClient(GitHubClient):
         return self._parse_check_run(data)
 
     async def verify_webhook_signature(self, payload: bytes, signature: str) -> bool:
-        secret = os.getenv("GITHUB_WEBHOOK_SECRET", "").encode()
-        if not secret:
-            return False
-        expected = hmac.new(secret, payload, hashlib.sha256).hexdigest()
-        expected_signature = f"sha256={expected}"
-        return hmac.compare_digest(expected_signature, signature)
+        return verify_github_webhook_signature(payload, signature)
 
     async def parse_webhook_event(
-        self, payload: bytes, signature: str, event_type: str
+        self, payload: bytes, signature: str, event_type: str, delivery_id: str = ""
     ) -> Optional[GitHubWebhookEvent]:
-        valid = await self.verify_webhook_signature(payload, signature)
-        if not valid:
-            return None
-        import json
-
-        return GitHubWebhookEvent(
-            event_type=event_type,
-            delivery_id="",  # Would come from headers
-            payload=json.loads(payload),
-            signature=signature,
-            timestamp=datetime.utcnow(),
-        )
+        return parse_github_webhook_event(payload, signature, event_type, delivery_id)
 
     def _parse_pull_request(self, data: dict) -> GitHubPullRequest:
         return GitHubPullRequest(
@@ -335,8 +348,10 @@ class GitHubHttpClient(GitHubClient):
             output_text=data.get("output", {}).get("text"),
             details_url=data.get("details_url"),
             external_id=data.get("external_id"),
-            started_at=datetime.fromisoformat(
-                data["started_at"].replace("Z", "+00:00")
+            started_at=(
+                datetime.fromisoformat(data["started_at"].replace("Z", "+00:00"))
+                if data.get("started_at")
+                else None
             ),
             completed_at=(
                 datetime.fromisoformat(data["completed_at"].replace("Z", "+00:00"))

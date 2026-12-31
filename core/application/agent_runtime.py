@@ -32,12 +32,14 @@ class CodingAgentRuntime(AgentRuntime):
         tool_gateway: ToolGateway,
         agent_policy: AgentPolicy,
         agent: Agent,
+        update_task_status: bool = True,
     ):
         self.uow = uow
         self.llm_provider = llm_provider
         self.tool_gateway = tool_gateway
         self.agent_policy = agent_policy
         self.agent = agent
+        self.update_task_status = update_task_status
 
     async def run(
         self,
@@ -341,26 +343,29 @@ What is your next action?"""
 
         async with self.uow:
             await self.uow.agent_runs.update(agent_run)
-            # Update task status through the state machine, never by assignment.
-            task = await self.uow.tasks.get(agent_run.task_id)
-            if task:
-                try:
-                    self._transition_task(task, TaskStatus.SUCCEEDED)
-                except InvalidTaskTransition:
-                    pass
-                else:
-                    task.updated_at = self._utc_now()
-                    await self.uow.tasks.update(task)
-            # Update the owning task execution so it does not stay stale.
-            execution = await self.uow.task_executions.get(agent_run.task_execution_id)
-            if execution:
-                execution.status = TaskExecutionStatus.SUCCEEDED
-                execution.completed_at = self._utc_now()
-                execution.result_metadata = {
-                    **execution.result_metadata,
-                    "agent_run_id": str(agent_run.id),
-                }
-                await self.uow.task_executions.update(execution)
+            if self.update_task_status:
+                # Update task status through the state machine, never by assignment.
+                task = await self.uow.tasks.get(agent_run.task_id)
+                if task:
+                    try:
+                        self._transition_task(task, TaskStatus.SUCCEEDED)
+                    except InvalidTaskTransition:
+                        pass
+                    else:
+                        task.updated_at = self._utc_now()
+                        await self.uow.tasks.update(task)
+                # Update the owning task execution so it does not stay stale.
+                execution = await self.uow.task_executions.get(
+                    agent_run.task_execution_id
+                )
+                if execution:
+                    execution.status = TaskExecutionStatus.SUCCEEDED
+                    execution.completed_at = self._utc_now()
+                    execution.result_metadata = {
+                        **execution.result_metadata,
+                        "agent_run_id": str(agent_run.id),
+                    }
+                    await self.uow.task_executions.update(execution)
 
             await self.uow.events.append(
                 Event(
@@ -388,23 +393,26 @@ What is your next action?"""
 
         async with self.uow:
             await self.uow.agent_runs.update(agent_run)
-            # Update task status through the state machine, never by assignment.
-            task = await self.uow.tasks.get(agent_run.task_id)
-            if task:
-                try:
-                    self._transition_task(task, TaskStatus.FAILED)
-                except InvalidTaskTransition:
-                    pass
-                else:
-                    task.updated_at = self._utc_now()
-                    await self.uow.tasks.update(task)
-            # Update the owning task execution so it does not stay stale.
-            execution = await self.uow.task_executions.get(agent_run.task_execution_id)
-            if execution:
-                execution.status = TaskExecutionStatus.FAILED
-                execution.completed_at = self._utc_now()
-                execution.error = reason
-                await self.uow.task_executions.update(execution)
+            if self.update_task_status:
+                # Update task status through the state machine, never by assignment.
+                task = await self.uow.tasks.get(agent_run.task_id)
+                if task:
+                    try:
+                        self._transition_task(task, TaskStatus.FAILED)
+                    except InvalidTaskTransition:
+                        pass
+                    else:
+                        task.updated_at = self._utc_now()
+                        await self.uow.tasks.update(task)
+                # Update the owning task execution so it does not stay stale.
+                execution = await self.uow.task_executions.get(
+                    agent_run.task_execution_id
+                )
+                if execution:
+                    execution.status = TaskExecutionStatus.FAILED
+                    execution.completed_at = self._utc_now()
+                    execution.error = reason
+                    await self.uow.task_executions.update(execution)
 
             await self.uow.events.append(
                 Event(

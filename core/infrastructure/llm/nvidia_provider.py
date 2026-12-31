@@ -28,10 +28,9 @@ class NvidiaLLMProvider(LLMProvider):
             "messages": messages,
             "temperature": request.temperature,
             "max_tokens": request.max_tokens,
-            "response_format": (
-                {"type": "json_object"} if request.response_format else None
-            ),
         }
+        if request.response_format:
+            payload["response_format"] = {"type": "json_object"}
 
         async with httpx.AsyncClient(timeout=60.0) as client:
             resp = await client.post(

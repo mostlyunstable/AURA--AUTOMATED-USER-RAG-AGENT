@@ -12,14 +12,15 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from core.application.agent_runtime import CodingAgentRuntime
 from core.application.execution_service import ExecutionService
-from core.application.tool_gateway import ToolGateway as ToolGatewayImpl
+from core.application.tool_gateway import ToolGatewayImpl
 from core.application.verification_engine import VerificationEngine
 from core.application.worker_coordinator import WorkerCoordinator
 from core.domain.agents.entities import Agent
 from core.domain.agents.enums import AgentCapability, AgentStatus, AgentType
-from core.domain.agents.interfaces import AgentPolicy, ToolGateway
+from core.domain.agents.interfaces import AgentPolicy
 from core.domain.llm.interfaces import LLMProvider
 from core.infrastructure.database.repositories import SQLAlchemyUnitOfWork
+from core.infrastructure.execution.artifact_collector import ArtifactCollector
 from core.infrastructure.execution.git_worktree import LocalGitWorktreeManager
 from core.infrastructure.execution.local_sandbox import LocalSandboxManager
 from core.infrastructure.llm.fake_provider import FakeLLMProvider
@@ -77,24 +78,32 @@ async def create_worker_services(uow_factory) -> Dict[str, Any]:
     llm_provider = get_llm_provider()
     worktree_manager = LocalGitWorktreeManager(worktree_root=get_worktree_root())
     sandbox_manager = LocalSandboxManager()
+    artifact_collector = ArtifactCollector()
 
-    # Create a default agent
-    agent = Agent(
-        name="aura-coding-agent",
-        agent_type=AgentType.CODING_AGENT,
-        version="1.0.0",
-        capabilities=[
-            AgentCapability.READ_REPOSITORY,
-            AgentCapability.WRITE_REPOSITORY,
-            AgentCapability.SEARCH_REPOSITORY,
-            AgentCapability.RUN_TESTS,
-            AgentCapability.RUN_COMMAND,
-            AgentCapability.READ_GIT,
-            AgentCapability.WRITE_GIT,
-            AgentCapability.FINISH_TASK,
-        ],
-        status=AgentStatus.ACTIVE,
-    )
+    # Reuse or persist the default coding agent so agent_runs FK is always valid.
+    default_agent_name = "aura-coding-agent"
+    async with uow_factory() as uow:
+        existing_agents = await uow.agents.get_by_type(AgentType.CODING_AGENT.value)
+        agent = next((a for a in existing_agents if a.name == default_agent_name), None)
+        if agent is None:
+            agent = Agent(
+                name=default_agent_name,
+                agent_type=AgentType.CODING_AGENT,
+                version="1.0.0",
+                capabilities=[
+                    AgentCapability.READ_REPOSITORY,
+                    AgentCapability.WRITE_REPOSITORY,
+                    AgentCapability.SEARCH_REPOSITORY,
+                    AgentCapability.RUN_TESTS,
+                    AgentCapability.RUN_COMMAND,
+                    AgentCapability.READ_GIT,
+                    AgentCapability.WRITE_GIT,
+                    AgentCapability.FINISH_TASK,
+                ],
+                status=AgentStatus.ACTIVE,
+            )
+            await uow.agents.create(agent)
+            await uow.commit()
 
     # Agent policy - allow all capabilities by default
     agent_policy = AgentPolicy(
@@ -125,6 +134,8 @@ async def create_worker_services(uow_factory) -> Dict[str, Any]:
         return ToolGatewayImpl(
             uow=uow,
             execution_service=execution_service,
+            artifact_collector=artifact_collector,
+            agent_policy=agent_policy,
         )
 
     def agent_runtime_factory(uow):
@@ -136,6 +147,7 @@ async def create_worker_services(uow_factory) -> Dict[str, Any]:
             tool_gateway=tool_gateway,
             agent_policy=agent_policy,
             agent=agent,
+            update_task_status=False,
         )
 
     def execution_service_factory(uow):
@@ -148,7 +160,7 @@ async def create_worker_services(uow_factory) -> Dict[str, Any]:
 
     def verification_factory(uow):
         """Create VerificationEngine with the UoW."""
-        return VerificationEngine(uow)
+        return VerificationEngine(uow, artifact_collector=artifact_collector)
 
     return {
         "agent": agent,
@@ -278,34 +290,14 @@ def main(
     resolved_heartbeat_interval = heartbeat_interval or get_heartbeat_interval()
     resolved_shutdown_timeout = shutdown_timeout or get_shutdown_timeout()
 
-    # Create shared services
-    services = asyncio.run(create_worker_services(uow_factory))
-
-    if count == 1:
-        # Single worker
-        asyncio.run(
-            run_worker(
-                mission_id=mission_id,
-                uow_factory=uow_factory,
-                worker_name=resolved_worker_name,
-                capabilities=resolved_capabilities,
-                poll_interval=resolved_poll_interval,
-                lease_ttl=resolved_lease_ttl,
-                heartbeat_interval=resolved_heartbeat_interval,
-                shutdown_timeout=resolved_shutdown_timeout,
-                services=services,
-            )
-        )
-    else:
-        # Multiple workers - run concurrently
-        async def run_multiple():
-            tasks = []
-            for i in range(count):
-                name = f"{resolved_worker_name}-{i}"
-                task = run_worker(
+    async def run_all():
+        try:
+            services = await create_worker_services(uow_factory)
+            if count == 1:
+                await run_worker(
                     mission_id=mission_id,
                     uow_factory=uow_factory,
-                    worker_name=name,
+                    worker_name=resolved_worker_name,
                     capabilities=resolved_capabilities,
                     poll_interval=resolved_poll_interval,
                     lease_ttl=resolved_lease_ttl,
@@ -313,10 +305,26 @@ def main(
                     shutdown_timeout=resolved_shutdown_timeout,
                     services=services,
                 )
-                tasks.append(task)
-            await asyncio.gather(*tasks)
+            else:
+                tasks = [
+                    run_worker(
+                        mission_id=mission_id,
+                        uow_factory=uow_factory,
+                        worker_name=f"{resolved_worker_name}-{i}",
+                        capabilities=resolved_capabilities,
+                        poll_interval=resolved_poll_interval,
+                        lease_ttl=resolved_lease_ttl,
+                        heartbeat_interval=resolved_heartbeat_interval,
+                        shutdown_timeout=resolved_shutdown_timeout,
+                        services=services,
+                    )
+                    for i in range(count)
+                ]
+                await asyncio.gather(*tasks)
+        finally:
+            await engine.dispose()
 
-        asyncio.run(run_multiple())
+    asyncio.run(run_all())
 
 
 if __name__ == "__main__":
